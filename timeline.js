@@ -625,7 +625,7 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
   grid.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary || event.button !== 0 || drag) return;
     ignoreClick = false;
-    if (event.target.closest(".slot-tools")) return;
+    if (event.target.closest(".slot-add")) return;
     const row = event.target.closest(".slot-row");
     const placement = row && placements.get(row.dataset.key);
     const control = row ? row.querySelector(".slot-edit") : event.target.closest(".time-cell");

@@ -390,12 +390,13 @@ sakuga-input::part(input):focus-visible { outline: 2px solid var(--focus); outli
   .slot-note { display: block; }
 }
 .slot-row.is-done .slot-title { text-decoration: line-through; }
-.slot-tools { position: sticky; z-index: 2; top: 5px; align-self: flex-start; display: flex; align-items: center; gap: 3px; margin: 5px 6px 0 0; }
-.slot-check, .slot-add { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 28px; padding: 0; cursor: pointer; }
-.slot-check input { position: relative; appearance: none; width: 18px; height: 18px; margin: 0; border-radius: 5px; border: 1.5px solid var(--spine); background: #ffffffcf; cursor: pointer; }
-.slot-check input:checked { background: var(--accent); border-color: var(--accent); }
-.slot-check input:checked::after { content: ""; position: absolute; left: 5px; top: 2px; width: 4px; height: 8px; border: solid white; border-width: 0 2px 2px 0; transform: rotate(42deg); }
-.slot-add { gap: 3px; padding-inline: 6px; border: 1px solid hsl(var(--hue) 29% 78%); border-radius: 6px; background: #ffffffa8; color: hsl(var(--hue) 35% 32%); font-size: .75rem; line-height: 1; white-space: nowrap; }
+.slot-add {
+  position: sticky; z-index: 2; top: 5px; align-self: flex-start; margin: 5px 6px 0 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  min-width: 28px; height: 28px; padding: 0 6px; cursor: pointer;
+  border: 1px solid hsl(var(--hue) 29% 78%); border-radius: 6px; background: #ffffffa8;
+  color: hsl(var(--hue) 35% 32%); font-size: .75rem; line-height: 1; white-space: nowrap;
+}
 .slot-add:hover, .slot-add:focus-visible { background: var(--surface); border-color: var(--spine); }
 .slot-add:active { transform: translateY(1px); }
 @container (max-width: 285px) {
@@ -406,8 +407,7 @@ sakuga-input::part(input):focus-visible { outline: 2px solid var(--focus); outli
   .slot-edit { padding: 6px 3px 6px 6px; }
   .slot-title { font-size: .9375rem; }
   .slot-range { font-size: .69rem; }
-  .slot-tools { flex-direction: column; gap: 1px; margin: 2px 3px 0 0; top: 2px; }
-  .slot-check, .slot-add { min-width: 24px; height: 24px; }
+  .slot-add { top: 2px; margin: 2px 3px 0 0; min-width: 24px; height: 24px; }
 }
 
 .slot-point {
@@ -455,9 +455,8 @@ sakuga-input::part(input):focus-visible { outline: 2px solid var(--focus); outli
 .point-continuation:not(.is-dragging) .slot-edit::before { visibility: hidden; }
 .slot-point .slot-heading { position: static; display: flex; align-items: baseline; gap: 8px; }
 .slot-point .slot-range { flex: none; color: var(--accent-dark); font-weight: 600; }
-.slot-point .slot-tools { position: static; flex: none; flex-direction: row; align-self: center; margin: 0; gap: 1px; pointer-events: auto; }
+.slot-point .slot-add { position: static; flex: none; align-self: center; margin: 0; padding: 0; pointer-events: auto; }
 .slot-point .slot-add-text { display: none; }
-.slot-point .slot-add { padding: 0; }
 @container (max-width: 210px) {
   .slot-point .slot-heading { flex-direction: column; align-items: stretch; gap: 0; }
   .slot-point .slot-edit { gap: 5px; }

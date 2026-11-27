@@ -68,8 +68,7 @@ class TimePointTest(unittest.TestCase):
         self.drag_point_to("起床", 480)
         saved = self.saved("起床")
         self.assertEqual((saved["start"], saved["end"], saved["note"]), ("08:00", None, "拉开窗帘"))
-        point.locator('input[type="checkbox"]').check()
-        self.assertTrue(self.saved("起床")["done"])
+        self.assertEqual(point.get_by_role("checkbox", include_hidden=True).count(), 0)
 
     def test_confirm_keeps_rescheduled_event_in_view(self):
         self.page.set_viewport_size({"width": 960, "height": 390})
@@ -125,6 +124,7 @@ class TimePointTest(unittest.TestCase):
         self.page.locator("#slot-end").fill("07:15")
         self.save("阅读")
         self.assertEqual(self.row("阅读").locator(".slot-range").inner_text(), "06:00 – 07:15")
+        self.assertEqual(self.row("阅读").get_by_role("checkbox", include_hidden=True).count(), 0)
 
     def test_time_fields_reverse_from_the_visible_layout(self):
         self.page.emulate_media(reduced_motion="no-preference")

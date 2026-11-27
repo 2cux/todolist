@@ -309,13 +309,6 @@
     if (slot.note && !isPoint) heading.append(element("span", "slot-note", slot.note));
     edit.append(heading);
 
-    const label = element("label", "slot-check");
-    label.title = slot.done ? "标为未完成" : "标为完成";
-    const check = element("input");
-    check.type = "checkbox";
-    check.checked = slot.done;
-    check.setAttribute("aria-label", slot.title + " 已完成");
-    label.append(check);
     const add = element("button", "slot-add");
     add.type = "button";
     const addText = isPoint ? "同刻添加" : "同段添加";
@@ -324,9 +317,7 @@
     const plus = element("i", "icon icon-plus");
     plus.setAttribute("aria-hidden", "true");
     add.append(plus, element("span", "slot-add-text", addText));
-    const tools = element("div", "slot-tools");
-    tools.append(label, add);
-    row.append(edit, tools);
+    row.append(edit, add);
     updateCurrent(row, slot, now);
     return row;
   }
@@ -358,7 +349,7 @@
     }
     timeline.render(segments, (slot, range) => buildRow(slot, range, now), jumpMinute);
     if (focusedRow) {
-      const control = ["input", ".slot-edit", ".slot-add"].find((selector) => focused.matches(selector));
+      const control = focused.matches(".slot-add") ? ".slot-add" : ".slot-edit";
       const replacement = byId(focusedRow.id)?.querySelector(control) || dateTab;
       replacement.focus({ preventScroll: true });
     }
@@ -536,22 +527,9 @@
   list.addEventListener("click", (event) => {
     const row = event.target.closest(".slot-row");
     const slot = row && slots.get(row.dataset.key);
-    if (!slot || event.target.closest(".slot-check")) return;
+    if (!slot) return;
     if (event.target.closest(".slot-add")) openEditor(null, slot);
     else openEditor(slot);
-  });
-
-  list.addEventListener("change", (event) => {
-    const check = event.target;
-    const slot = slots.get(check.closest(".slot-row")?.dataset.key);
-    if (!slot || check.type !== "checkbox") return;
-    const error = changeSlot(slot, (current) => current ? { ...current, done: check.checked } : "这个事件已被删除。");
-    if (error) {
-      check.checked = slot.done;
-      showToast(error);
-    } else {
-      announce(check.checked ? "已标为完成" : "已标为未完成");
-    }
   });
 
   byId("add-slot").addEventListener("click", () => openEditor());
