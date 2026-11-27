@@ -111,18 +111,19 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
     return bottom <= scale[DAY];
   }
 
+  function periodsFit(scale, segments) {
+    return segments.every(({ slot, start, end }) => slot.end === null || scale[end] - scale[start] >= MIN_CARD_HEIGHT);
+  }
+
   function layoutTimes(segments, pointCounts, newDay) {
     const height = scroll.clientHeight - endMarker.offsetHeight;
     const sameCards = !newDay && height === rulerHeight && segments.length === placements.size &&
       segments.every((segment) => placements.has(segment.key));
     rulerHeight = height;
     if (!sameCards || !pointsFit(positions, pointCounts)) return measureTimes(segments, pointCounts);
-    const fitsRuler = segments.every((segment) => segment.slot.end === null || sameRange(segment) ||
-      positions[segment.end] - positions[segment.start] >= MIN_CARD_HEIGHT);
-    if (fitsRuler) return positions;
+    if (periodsFit(positions, segments)) return positions;
 
-    // A newly shortened card may need more room. Fit the new ruler between the
-    // original endpoints of every stationary card so none of those cards shift or stretch.
+    // Keep stationary endpoints when the space between them still fits every card.
     const measured = measureTimes(segments, pointCounts);
     const peers = segments.filter(sameRange);
     if (!peers.length) return measured;
@@ -142,7 +143,7 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
       result[last] = positions[last];
       first = last;
     }
-    return pointsFit(result, pointCounts) ? result : measured;
+    return periodsFit(result, segments) && pointsFit(result, pointCounts) ? result : measured;
   }
 
   function timeAt(y) {
@@ -163,15 +164,14 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
     return Math.round(timeAt(y));
   }
 
-  function cardBounds(segment, pointIndex) {
-    const start = positions[segment.start];
-    if (segment.slot.end === null) {
-      const top = start + (pointIndex - .5) * POINT_HEIGHT;
-      return { top, bottom: top + POINT_HEIGHT };
-    }
-    const height = Math.max(MIN_CARD_HEIGHT, positions[segment.end] - start);
-    const top = Math.min(start, positions[DAY] - height);
-    return { top, bottom: top + height };
+  function measureCard(segment, pointIndex) {
+    const { start, end } = segment;
+    if (segment.slot.end !== null) return { segment, top: positions[start], bottom: positions[end], start, end };
+
+    // Pins reserve the minutes covered by their labels. Periods use their exact times.
+    const top = positions[start] + (pointIndex - .5) * POINT_HEIGHT;
+    const bottom = top + POINT_HEIGHT;
+    return { segment, pointIndex, top, bottom, start: timeAt(top), end: timeAt(bottom) };
   }
 
   function positionCard(card, top, bottom) {
@@ -185,60 +185,72 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
   }
 
   function fitsLane(lane, item) {
-    return !lane?.some((other) => overlaps(other, item));
+    return !lane.some((other) => overlaps(other, item));
   }
 
-  // Reserve stationary cards' columns first. Time order determines overlap,
-  // but moving a start or end past its neighbour must not exchange their columns.
-  function assignLanes(group) {
-    const periods = group.filter((item) => item.segment.slot.end !== null);
-    periods.sort((a, b) => Number(sameRange(b.segment)) - Number(sameRange(a.segment)) ||
-      a.segment.key.localeCompare(b.segment.key));
+  function packByStart(periods) {
     const lanes = [];
     for (const item of periods) {
-      let lane = placements.get(item.segment.key)?.preferredLane ?? 0;
-      if (!fitsLane(lanes[lane], item)) {
-        lane = 0;
-        while (!fitsLane(lanes[lane], item)) lane++;
-      }
-      item.preferredLane = lane;
-      (lanes[lane] ??= []).push(item);
+      const free = lanes.find((lane) => lane.at(-1).end <= item.start);
+      if (free) free.push(item);
+      else lanes.push([item]);
     }
-    const occupied = lanes.filter(Boolean);
-    occupied.forEach((items, lane) => {
-      for (const item of items) {
-        item.lane = lane;
-        item.count = occupied.length;
-      }
-    });
-    if (periods.length === group.length) return occupied.length;
-    // Pins share one column by the ruler, only where their labels need it.
-    const columns = occupied.length + 1;
-    const pointColumn = periods.length ? "min(" + 100 / columns + "%, 16rem)" : "100%";
-    for (const item of group) item.pointColumn = pointColumn;
-    return columns;
+    return lanes;
   }
 
-  function measureCard(segment, pointIndex) {
-    const { top, bottom } = cardBounds(segment, pointIndex);
-    if (segment.slot.end === null) return { segment, pointIndex, top, bottom, start: top, end: bottom };
-    // Include the painted bounds of a minimum-height card in hit-area packing.
-    const start = Math.min(positions[segment.start], top + 2);
-    const end = Math.max(positions[segment.end], bottom - 5);
-    return { segment, top, bottom, start, end };
+  function assignLanes(periods) {
+    // A start-time sweep opens a lane only when all existing lanes are busy.
+    const packed = packByStart(periods);
+    let lanes = packed.map(() => []);
+    const priority = periods.slice().sort((a, b) => Number(sameRange(b.segment)) - Number(sameRange(a.segment)) ||
+      a.segment.key.localeCompare(b.segment.key));
+    // Give stationary cards their previous columns within this budget.
+    for (const item of priority) {
+      const preferred = lanes[placements.get(item.segment.key)?.preferredLane ?? 0];
+      const free = preferred && fitsLane(preferred, item) ? preferred : lanes.find((lane) => fitsLane(lane, item));
+      if (!free) {
+        lanes = packed;
+        break;
+      }
+      free.push(item);
+    }
+    lanes.forEach((items, lane) => {
+      for (const item of items) {
+        item.preferredLane = lanes.length === 1 ? placements.get(item.segment.key)?.preferredLane ?? 0 : lane;
+        item.lane = lane;
+        item.count = lanes.length;
+      }
+    });
+    return lanes.length;
+  }
+
+  function* overlapGroups(ordered) {
+    let index = 0;
+    while (index < ordered.length) {
+      const first = index;
+      let groupEnd = ordered[index++].end;
+      while (index < ordered.length && ordered[index].start < groupEnd) {
+        groupEnd = Math.max(groupEnd, ordered[index++].end);
+      }
+      yield ordered.slice(first, index);
+    }
   }
 
   function packColumns(items) {
     const ordered = items.slice().sort((a, b) => a.start - b.start);
+    const periods = ordered.filter((item) => item.segment.slot.end !== null);
     let maxLanes = 1;
-    let index = 0;
-    while (index < ordered.length) {
-      const first = index;
-      let groupEnd = ordered[index].end;
-      while (index < ordered.length && ordered[index].start < groupEnd) {
-        groupEnd = Math.max(groupEnd, ordered[index++].end);
-      }
-      maxLanes = Math.max(maxLanes, assignLanes(ordered.slice(first, index)));
+    for (const group of overlapGroups(periods)) maxLanes = Math.max(maxLanes, assignLanes(group));
+    if (periods.length === items.length) return maxLanes;
+
+    // A pin at a shared endpoint can sit beside both periods without splitting them.
+    for (const group of overlapGroups(ordered)) {
+      if (!group.some((item) => item.segment.slot.end === null)) continue;
+      const periodLanes = group.reduce((max, item) => Math.max(max, item.count ?? 0), 0);
+      const columns = periodLanes + 1;
+      const pointColumn = periodLanes ? "min(" + 100 / columns + "%, var(--point-width))" : "min(100%, var(--card-width))";
+      for (const item of group) item.pointColumn = pointColumn;
+      maxLanes = Math.max(maxLanes, columns);
     }
     return maxLanes;
   }
@@ -246,8 +258,8 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
   function setColumn(card, { segment, lane, count, pointColumn }) {
     card.style.setProperty("--point-column", pointColumn || "");
     if (segment.slot.end !== null) {
-      card.style.setProperty("--lane-left", lane / count);
-      card.style.setProperty("--lane-right", (count - lane - 1) / count);
+      card.style.setProperty("--lane-index", lane);
+      card.style.setProperty("--period-count", count);
     }
   }
 
@@ -554,16 +566,11 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
       drag.start = clamp(from + delta, earliest, latest);
       drag.end = drag.start + duration;
     }
-    if (drag.mode === "move") {
-      // Float the card at its grabbed height while the minute scale is frozen.
-      const grabbedTime = clamp(drag.grabMinute + drag.start - from, 0, DAY);
-      const top = positions[grabbedTime] - drag.grabOffset;
-      drag.row.style.top = clamp(top, 2, positions[DAY] - drag.cardHeight - 5) + "px";
-    } else {
-      const top = drag.mode === "start" ? Math.max(0, positions[drag.start] + drag.edgeOffset) : drag.bounds.top;
-      const bottom = drag.mode === "end" ? Math.min(positions[DAY], positions[drag.end] + drag.edgeOffset) : drag.bounds.bottom;
-      positionCard(drag.row, top, bottom);
-    }
+    const top = drag.mode === "end" ? drag.bounds.top
+      : Math.max(0, positions[Math.max(0, drag.start)] + drag.edgeOffset);
+    const bottom = drag.mode === "start" ? drag.bounds.bottom
+      : Math.min(positions[DAY], positions[Math.min(DAY, drag.end)] + drag.edgeOffset);
+    positionCard(drag.row, top, bottom);
     const text = rangeLabel(drag.start, drag.end);
     if (drag.range.textContent !== text) {
       drag.range.textContent = text;
@@ -650,7 +657,6 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
         originalItems: [...placements.values()],
         originalColumnCount: grid.style.getPropertyValue("--lane-count"),
         range: row.querySelector(".slot-range"), start: segment.from, end: segment.to,
-        grabOffset: event.clientY - rect.top, cardHeight: rect.height,
         grabMinute: minuteAt(event.clientY - grid.getBoundingClientRect().top)
       });
     } else {
@@ -675,10 +681,7 @@ function createDayTimeline({ formatTime, onSelect, onReschedule }) {
     }
     if (!drag.active) {
       drag.active = true;
-      if (drag.row) {
-        drag.row.classList.add("is-dragging");
-        if (drag.mode === "move") drag.row.style.height = drag.cardHeight + "px";
-      }
+      if (drag.row) drag.row.classList.add("is-dragging");
     }
     paintDrag();
     if (!frame) frame = requestAnimationFrame(autoScroll);

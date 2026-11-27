@@ -82,6 +82,25 @@ class TimePointTest(unittest.TestCase):
         self.save("读书")
         self.assertEqual(self.saved("读书")["note"], "带上书")
 
+    def test_first_click_at_confirm_edge_creates_and_edits(self):
+        self.page.emulate_media(reduced_motion="no-preference")
+        self.tick(390).click()
+        title = self.page.get_by_role("textbox", name="计划内容", exact=True)
+        confirm = self.page.locator("#save-slot")
+        title.fill("晨读")
+        confirm.click(position={"x": 40, "y": 4}, delay=120)
+        self.assertTrue(self.page.locator("#slot-dialog").is_hidden())
+        row = self.row("晨读")
+        key = row.get_attribute("data-key")
+
+        row.locator(".slot-edit").click()
+        title.fill("读书")
+        confirm.click(position={"x": 40, "y": confirm.bounding_box()["height"] - 4}, delay=120)
+        self.assertTrue(self.page.locator("#slot-dialog").is_hidden())
+        self.page.reload()
+        self.assertEqual(self.page.locator(".slot-row").count(), 1)
+        self.assertEqual(self.row("读书").get_attribute("data-key"), key)
+
     def test_confirm_keeps_rescheduled_event_in_view(self):
         self.page.set_viewport_size({"width": 960, "height": 390})
         self.page.emulate_media(reduced_motion="no-preference")
@@ -198,6 +217,19 @@ class TimePointTest(unittest.TestCase):
                 "visibleTimeline": True, "wasPoint": mode == "period", "isPoint": mode == "point",
                 "blending": True, "interactiveRows": 1,
             })
+
+    def test_boundary_point_leaves_successive_periods_in_one_lane(self):
+        self.page.set_viewport_size({"width": 390, "height": 640})
+        self.seed_day([("错题", "08:00", "11:00"), ("晨练", "06:30", "08:30"), ("提醒", "08:00", None)])
+        self.row("晨练").locator(".slot-edit").click()
+        self.page.locator("#slot-end").fill("08:00")
+        self.save("晨练")
+
+        first, second, pin = (self.row(title).bounding_box() for title in ("晨练", "错题", "提醒"))
+        self.assertEqual(first["x"], second["x"])
+        self.assertEqual(first["width"], second["width"])
+        self.assertLess(first["y"] + first["height"], second["y"])
+        self.assertLessEqual(pin["x"] + pin["width"], first["x"])
 
     def test_stacked_points_beside_a_period_on_mobile(self):
         self.page.set_viewport_size({"width": 360, "height": 780})

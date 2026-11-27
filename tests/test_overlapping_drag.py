@@ -111,7 +111,64 @@ class OverlappingDragTest(unittest.TestCase):
         self.page.emulate_media(reduced_motion="no-preference")
         self.drag("二", ".slot-edit", "三", 450, cancel=True)
         self.drag("一", ".slot-edit", "三", 450)
-        self.drag("三", '[data-edge="end"]', "二", 360)
+        # Keep the three periods overlapping while the edge crosses columns.
+        self.drag("三", '[data-edge="end"]', "二", 420)
+
+    def test_touching_periods_align_during_resize_after_save_and_on_reload(self):
+        self.page.set_viewport_size({"width": 1000, "height": 600})
+        self.add("错题", "11:00", start="08:00")
+        full_width = self.snapshot()["错题"]["width"]
+        self.add("跑步、吃饭、洗澡", "09:30", source="错题", start="06:30")
+        early = self.card("跑步、吃饭、洗澡")
+
+        def assert_stacked(end="08:00"):
+            rows = self.snapshot()
+            first, second = rows["跑步、吃饭、洗澡"], rows["错题"]
+            self.assertEqual(first["range"], f"06:30 – {end}")
+            self.assertEqual(first["x"], second["x"])
+            self.assertEqual(first["width"], full_width)
+            self.assertEqual(second["width"], full_width)
+            self.assertLess(first["y"] + first["height"], second["y"])
+
+        edge = early.locator('[data-edge="end"]').bounding_box()
+        tick = self.page.locator('.time-cell[data-minute="480"]').bounding_box()
+        x = edge["x"] + edge["width"] / 2
+        self.page.mouse.move(x, edge["y"] + edge["height"] / 2)
+        self.page.mouse.down()
+        self.page.mouse.move(x, tick["y"])
+        assert_stacked()
+        self.page.mouse.up()
+        assert_stacked()
+        self.assertTrue(early.locator(".slot-range").evaluate("""label =>
+            label.getBoundingClientRect().bottom <= label.closest('.slot-edit').getBoundingClientRect().bottom"""))
+        self.page.reload()
+        assert_stacked()
+
+        def set_end(time):
+            early.locator(".slot-edit").click()
+            self.page.locator("#slot-end").fill(time)
+            self.page.locator("#save-slot").click()
+
+        set_end("08:01")
+        rows = self.snapshot()
+        left, right = sorted(rows.values(), key=lambda row: row["x"])
+        self.assertLessEqual(left["x"] + left["width"], right["x"])
+        set_end("07:59")
+        assert_stacked("07:59")
+
+    def test_touching_periods_reuse_a_lane_beside_a_longer_period(self):
+        self.add("值班", "11:00", start="06:00")
+        self.add("晨读", "08:30", source="值班", start="06:30")
+        self.add("练习", "10:00", source="晨读", start="08:00")
+        self.assertEqual(len({row["x"] for row in self.snapshot().values()}), 3)
+
+        self.card("晨读").locator(".slot-edit").click()
+        self.page.locator("#slot-end").fill("08:00")
+        self.page.locator("#save-slot").click()
+        rows = self.snapshot()
+        self.assertEqual(rows["晨读"]["x"], rows["练习"]["x"])
+        self.assertEqual(rows["晨读"]["width"], rows["练习"]["width"])
+        self.assertNotEqual(rows["值班"]["x"], rows["晨读"]["x"])
 
     def test_overlap_transition_reverses_and_survives_release(self):
         self.add("早场", "08:00")
@@ -189,6 +246,24 @@ class OverlappingDragTest(unittest.TestCase):
         self.page.keyboard.press("Escape")
         self.page.mouse.up()
         self.assertEqual(before, self.snapshot())
+
+    def test_compact_cards_leave_open_space_on_wide_timelines(self):
+        self.page.set_viewport_size({"width": 1920, "height": 960})
+        self.add("晨读", "08:00")
+        self.add("写作", "12:00", source="晨读", start="10:00")
+        self.add("备课", "11:00", source="写作", start="10:00")
+        cards = self.snapshot()
+        lane_area = self.page.locator("#slot-list").bounding_box()["width"]
+        self.assertLess(cards["晨读"]["width"], lane_area / 3)
+        first, second = sorted((cards["写作"], cards["备课"]), key=lambda card: card["x"])
+        gap = second["x"] - first["x"] - first["width"]
+        self.assertGreaterEqual(gap, 0)
+        self.assertLess(gap, 24)
+
+        # The open paper beside a booked period still belongs to the time grid.
+        self.page.locator('.time-cell[data-minute="360"] .tick-space').click()
+        self.assertTrue(self.page.locator("#kind-point").is_checked())
+        self.assertEqual(self.page.locator("#slot-start").input_value(), "06:00")
 
 
 if __name__ == "__main__":

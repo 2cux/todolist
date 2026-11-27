@@ -30,16 +30,27 @@ class SakugaButton extends fx.Base {
   }
   setup() {
     const b = this.b = this.$('.btn');
+    // A press can shrink the inner button away from the pointer. Its host keeps the full click area.
+    const onClick = (listener) => this.addEventListener('click', () => {
+      if (!b.disabled) listener();
+    });
     this.ok = new Spring(0, 420, 14); this.seq = 0;
     if (!this.primary) {
       this.sq = squashy(b, { low: 0.72, wide: 0.3 });
-      b.addEventListener('click', () => { this.sq.s.x = Math.min(this.sq.s.x, 0.8); this.sq.s.v += 4; const c = at(b, 1, 0); ticks(c.x - 8, c.y - 4, { dir: -1.05, n: 3, r: 5, len: 17, fan: 0.36, life: 0.5 }); });
+      onClick(() => {
+        this.sq.s.x = Math.min(this.sq.s.x, 0.8);
+        this.sq.s.v += 4;
+        const c = at(b, 1, 0);
+        ticks(c.x - 8, c.y - 4, { dir: -1.05, n: 3, r: 5, len: 17, fan: 0.36, life: 0.5 });
+      });
     } else {
       this.sq = squashy(b, { low: 0.5, wide: 0.24 }); this.back = this.backLayer();
       b.addEventListener('pointerdown', () => { if (b.disabled) return; const c = at(b); ticks(c.x, c.y - c.h / 2 - 6, { dir: -Math.PI / 2, n: 3, r: 4, len: 14, fan: 0.5 }); wob(c.x - c.w / 2 - 6, c.y, { dir: -1, r: 10, life: 0.3 }); wob(c.x + c.w / 2 + 6, c.y, { dir: 1, r: 10, life: 0.3 }); lines(c.x, c.y + c.h / 2 + 10, { n: 3, dir: 0, len: 16, spread: 0.1, life: 0.25 }); });
-      b.addEventListener('click', () => this.impact());
+      onClick(() => this.impact());
     }
-    b.addEventListener('click', () => { if (this.getAttribute('type') === 'submit') this.closest('form')?.requestSubmit(); });
+    onClick(() => {
+      if (this.getAttribute('type') === 'submit') this.closest('form')?.requestSubmit();
+    });
   }
   // the impact: what a click does. You can call it yourself.
   impact() {

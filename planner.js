@@ -14,6 +14,7 @@
   });
 
   const PREFIX = "rixu.slot.v1/";
+  const EDITED_PREFIX = "rixu.edited.v1/";
   const COMMENT_PREFIX = "rixu.comment.v1/";
   const commentTime = new Intl.DateTimeFormat("zh-CN", {
     year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
@@ -33,11 +34,13 @@
   const pointChoice = byId("kind-point");
   const periodChoice = byId("kind-period");
   const list = byId("slot-list");
-  const slots = new Map();
+  let slots = new Map();
+  let editedDates = new Set();
   const dayMenu = byId("day-menu");
   const dateTab = byId("day-menu-toggle");
   const calendar = createDayCalendar({ dateKey, localDate, addDays, fullDate, onSelect: selectDate });
   const saveButton = byId("save-slot");
+  const copyButton = byId("copy-yesterday");
   const commentInput = byId("day-comment");
   const commentDrafts = new Map();
   let editor = null;
@@ -118,40 +121,65 @@
   function loadStorage() {
     try {
       const loaded = new Map();
+      const edited = new Set();
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (!key || !key.startsWith(PREFIX)) continue;
+        if (key?.startsWith(EDITED_PREFIX)) edited.add(key.slice(EDITED_PREFIX.length));
+        if (!key?.startsWith(PREFIX)) continue;
         const slot = decodeSlot(key, localStorage.getItem(key));
-        if (slot) loaded.set(key, slot);
+        if (slot) {
+          loaded.set(key, slot);
+          edited.add(slot.date);
+        }
       }
-      slots.clear();
-      for (const [key, slot] of loaded) slots.set(key, slot);
+      slots = loaded;
+      editedDates = edited;
+      return true;
     } catch {
       showToast("无法读取本机保存的事件，请检查浏览器的存储权限。");
+      return false;
     }
+  }
+
+  function encodeSlot({ title, start, end, note, done }) {
+    return JSON.stringify({ title, start, end, note, done });
+  }
+
+  function writeSlot(slot) {
+    const key = keyFor(slot);
+    localStorage.setItem(key, encodeSlot(slot));
+    slots.set(key, slot);
+    editedDates.add(slot.date);
   }
 
   // Records have separate keys so edits to different time slots can coexist across tabs.
   function changeSlot(reference, change) {
     const key = keyFor(reference);
     try {
-      const current = decodeSlot(key, localStorage.getItem(key));
+      const raw = localStorage.getItem(key);
+      const current = decodeSlot(key, raw);
       const next = change(current);
       if (typeof next === "string") {
-        if (current) slots.set(key, current);
-        else slots.delete(key);
+        loadStorage();
         render();
         return next;
       }
       if (next) {
-        const { title, start, end, note, done } = next;
-        localStorage.setItem(key, JSON.stringify({ title, start, end, note, done }));
-        slots.set(key, next);
+        writeSlot(next);
       } else {
+        // Free the event's storage before remembering the edit, even at quota.
         localStorage.removeItem(key);
+        try {
+          localStorage.setItem(EDITED_PREFIX + reference.date, "1");
+        } catch (error) {
+          if (raw !== null) localStorage.setItem(key, raw);
+          throw error;
+        }
+        editedDates.add(reference.date);
         slots.delete(key);
       }
     } catch {
+      loadStorage();
       render();
       return "浏览器未能保存。请检查本地存储权限或可用空间，然后重试。";
     }
@@ -314,14 +342,30 @@
     add.setAttribute("aria-label", add.title);
     const plus = element("i", "icon icon-plus");
     plus.setAttribute("aria-hidden", "true");
-    add.append(plus, element("span", "slot-add-text", addText));
+    add.append(plus);
     row.append(edit, add);
     updateCurrent(row, slot, now);
     return row;
   }
 
+  function yesterdaySlots(date) {
+    const yesterday = addDays(date, -1);
+    return [...slots.values()].filter(slot => slot.date === yesterday);
+  }
+
+  function updateCopyButton() {
+    const copied = copyButton.dataset.copied === selected;
+    if (!copied) delete copyButton.dataset.copied;
+    const edited = editedDates.has(selected);
+    const emptyYesterday = !edited && !yesterdaySlots(selected).length;
+    copyButton.hidden = edited && !copied;
+    copyButton.disabled = edited || emptyYesterday;
+    copyButton.title = emptyYesterday ? "昨天没有可复制的事件" : "";
+  }
+
   function render() {
     const segments = segmentsFor(selected);
+    updateCopyButton();
     const now = new Date();
     const focused = document.activeElement;
     const focusedRow = focused.closest(".slot-row");
@@ -450,6 +494,56 @@
     }, undo ? 13000 : 5500);
   }
 
+  function copyYesterday(date) {
+    if (date !== selected || !loadStorage()) return;
+    const sources = yesterdaySlots(date);
+    if (editedDates.has(date) || !sources.length) {
+      render();
+      return;
+    }
+    const copies = [];
+    try {
+      for (const source of sources) {
+        // IDs are scoped to a date. Keeping the ID preserves the order of simultaneous events.
+        const copy = { ...source, date, done: false };
+        writeSlot(copy);
+        copies.push(copy);
+      }
+    } catch (error) {
+      for (const copy of copies) {
+        const key = keyFor(copy);
+        if (localStorage.getItem(key) === encodeSlot(copy)) localStorage.removeItem(key);
+      }
+      throw error;
+    }
+
+    copyButton.done();
+    copyButton.dataset.copied = date;
+    render();
+    const first = copies.reduce((a, b) => a.start <= b.start ? a : b);
+    focusSlot(first);
+    if (!deletedSlot) byId("toast").hidden = true;
+    announce("已复制昨天的 " + copies.length + " 个事件");
+    window.SakugaFX.later(1100, () => {
+      if (copyButton.dataset.copied !== date) return;
+      delete copyButton.dataset.copied;
+      updateCopyButton();
+    });
+  }
+
+  copyButton.addEventListener("click", async () => {
+    if (copyButton.hidden || copyButton.disabled) return;
+    const date = selected;
+    try {
+      if (navigator.locks) await navigator.locks.request(EDITED_PREFIX + date, () => copyYesterday(date));
+      else copyYesterday(date);
+    } catch {
+      loadStorage();
+      render();
+      showToast("未能复制昨天的事件，请检查浏览器的存储权限或可用空间后重试。");
+    }
+  });
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!dialog.open || !editor || saveButton.disabled) return;
@@ -575,7 +669,7 @@
 
   window.addEventListener("storage", (event) => {
     if (event.key === null || event.key.startsWith(COMMENT_PREFIX)) renderComments();
-    if (event.key !== null && !event.key.startsWith(PREFIX)) return;
+    if (event.key !== null && !event.key.startsWith(PREFIX) && !event.key.startsWith(EDITED_PREFIX)) return;
     loadStorage();
     render();
   });
