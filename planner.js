@@ -1,0 +1,630 @@
+(() => {
+  "use strict";
+
+  // Canvas reactions use the same paper and inks as the form controls.
+  const theme = getComputedStyle(document.documentElement);
+  const color = (name) => theme.getPropertyValue(name).trim();
+  Object.assign(window.SakugaFX.P, {
+    fill: color("--surface"),
+    shade: color("--sk-soft"),
+    line: color("--accent-dark"),
+    accent: color("--honey"),
+    ink: color("--ink"),
+    sfx: [color("--ink"), color("--paper")]
+  });
+
+  const PREFIX = "rixu.slot.v1/";
+  const COMMENT_PREFIX = "rixu.comment.v1/";
+  const commentTime = new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+  const EVENING_HOUR = 20;
+  const TIME_FORMAT = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  const WEEKDAYS = "日一二三四五六";
+  const byId = (id) => document.getElementById(id);
+  const dialog = byId("slot-dialog");
+  const form = byId("slot-form");
+  const titleInput = byId("slot-title");
+  const titleControl = titleInput.shadowRoot.querySelector('[part="input"]');
+  titleControl.required = titleInput.hasAttribute("required");
+  titleControl.maxLength = Number(titleInput.getAttribute("maxlength"));
+  const startInput = byId("slot-start");
+  const endInput = byId("slot-end");
+  const pointChoice = byId("kind-point");
+  const periodChoice = byId("kind-period");
+  const noteInput = byId("slot-note");
+  const list = byId("slot-list");
+  const slots = new Map();
+  const dayMenu = byId("day-menu");
+  const dateTab = byId("day-menu-toggle");
+  const calendar = createDayCalendar({ dateKey, localDate, addDays, fullDate, onSelect: selectDate });
+  const saveButton = byId("save-slot");
+  const commentInput = byId("day-comment");
+  const commentDrafts = new Map();
+  let editor = null;
+  let deletedSlot = null;
+  let toastTimer;
+  let displayedDate;
+  const timeline = createDayTimeline({
+    formatTime: timeFromMinutes,
+    onSelect: (start, end = null) => openEditor(null, {
+      start: timeFromMinutes(start), end: end === null ? null : timeFromMinutes(end)
+    }),
+    onReschedule: rescheduleSlot
+  });
+
+  function pad(number) {
+    return String(number).padStart(2, "0");
+  }
+
+  function dateKey(date) {
+    return [String(date.getFullYear()).padStart(4, "0"), pad(date.getMonth() + 1), pad(date.getDate())].join("-");
+  }
+
+  function localDate(key) {
+    return new Date(key + "T12:00:00");
+  }
+
+  function addDays(key, count) {
+    const date = localDate(key);
+    date.setDate(date.getDate() + count);
+    return dateKey(date);
+  }
+
+  function validDateKey(key) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(key) && key >= "0001-01-01" && dateKey(localDate(key)) === key;
+  }
+
+  function weekday(date) {
+    return "星期" + WEEKDAYS[date.getDay()];
+  }
+
+  function fullDate(key) {
+    const date = localDate(key);
+    return date.getFullYear() + "年" + (date.getMonth() + 1) + "月" + date.getDate() + "日 " + weekday(date);
+  }
+
+  function minuteOfDay(time) {
+    const [hours, minutes] = time.split(":").map(Number);
+    return hours * 60 + minutes;
+  }
+
+  function timeFromMinutes(total) {
+    const minute = (total % 1440 + 1440) % 1440;
+    return pad(Math.floor(minute / 60)) + ":" + pad(minute % 60);
+  }
+
+
+  function keyFor(slot) {
+    return PREFIX + slot.date + "/" + slot.id;
+  }
+
+  function decodeSlot(key, raw) {
+    if (!key || !key.startsWith(PREFIX) || !raw) return null;
+    const parts = key.slice(PREFIX.length).split("/");
+    if (parts.length !== 2 || !/^\d{4}-\d{2}-\d{2}$/.test(parts[0]) || !/^[\w-]+$/.test(parts[1])) return null;
+    try {
+      const data = JSON.parse(raw);
+      if (!data || typeof data.title !== "string" || !TIME_FORMAT.test(data.start)) return null;
+      if (data.end !== null && (!TIME_FORMAT.test(data.end) || (data.start === data.end && data.start !== "00:00"))) return null;
+      return {
+        date: parts[0], id: parts[1], title: data.title, start: data.start, end: data.end,
+        note: typeof data.note === "string" ? data.note : "", done: data.done === true
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function loadStorage() {
+    try {
+      const loaded = new Map();
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(PREFIX)) continue;
+        const slot = decodeSlot(key, localStorage.getItem(key));
+        if (slot) loaded.set(key, slot);
+      }
+      slots.clear();
+      for (const [key, slot] of loaded) slots.set(key, slot);
+    } catch {
+      showToast("无法读取本机保存的事件，请检查浏览器的存储权限。");
+    }
+  }
+
+  // Records have separate keys so edits to different time slots can coexist across tabs.
+  function changeSlot(reference, change) {
+    const key = keyFor(reference);
+    try {
+      const current = decodeSlot(key, localStorage.getItem(key));
+      const next = change(current);
+      if (typeof next === "string") {
+        if (current) slots.set(key, current);
+        else slots.delete(key);
+        render();
+        return next;
+      }
+      if (next) {
+        const { title, start, end, note, done } = next;
+        localStorage.setItem(key, JSON.stringify({ title, start, end, note, done }));
+        slots.set(key, next);
+      } else {
+        localStorage.removeItem(key);
+        slots.delete(key);
+      }
+    } catch {
+      render();
+      return "浏览器未能保存。请检查本地存储权限或可用空间，然后重试。";
+    }
+    render();
+    return "";
+  }
+
+  function segmentsFor(date) {
+    const previous = addDays(date, -1);
+    const segments = [];
+    // The card colour follows the event's identity, including on the second day of an overnight event.
+    const relevant = [...slots.values()].filter((slot) => slot.date === date || slot.date === previous);
+    relevant.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    let sourceDate;
+    let order = 0;
+    for (const slot of relevant) {
+      if (sourceDate !== slot.date) { sourceDate = slot.date; order = 0; }
+      const tone = order++ % 4;
+      const dayOffset = slot.date === date ? 0 : -1440;
+      const from = dayOffset + minuteOfDay(slot.start);
+      if (slot.end === null) {
+        if (slot.date === date) segments.push({ slot, key: keyFor(slot), tone, from, to: from, start: from, end: from });
+        continue;
+      }
+      let to = dayOffset + minuteOfDay(slot.end);
+      if (to <= from) to += 1440;
+      if (to > 0) segments.push({ slot, key: keyFor(slot), tone, from, to, start: Math.max(0, from), end: Math.min(1440, to) });
+    }
+    return segments.sort((a, b) => a.start - b.start || b.end - a.end || a.slot.id.localeCompare(b.slot.id));
+  }
+
+  function defaultDate(now) {
+    const today = dateKey(now);
+    if (now.getHours() < EVENING_HOUR && segmentsFor(today).length) return today;
+    return addDays(today, 1);
+  }
+
+  function clockPeriod(date) {
+    return dateKey(date) + (date.getHours() < EVENING_HOUR ? "/day" : "/evening");
+  }
+
+  loadStorage();
+  const openedAt = new Date();
+  const lastViewed = history.state?.plannerDate;
+  let followClock = !validDateKey(lastViewed);
+  let selected = followClock ? defaultDate(openedAt) : lastViewed;
+  let lastPeriod = clockPeriod(openedAt);
+
+  function element(tag, className, content) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (content !== undefined) node.textContent = content;
+    return node;
+  }
+
+  function announce(message) {
+    byId("announcer").textContent = message;
+  }
+
+  function selectDate(key) {
+    if (!validDateKey(key)) return;
+    selected = key;
+    followClock = false;
+    history.replaceState({ ...history.state, plannerDate: key }, "");
+    render();
+    calendar.showSelectedMonth();
+    announce("已打开" + fullDate(key) + "的安排");
+  }
+
+  function updateCommentDraft() {
+    const draft = commentInput.value;
+    if (draft) commentDrafts.set(selected, draft);
+    else commentDrafts.delete(selected);
+    byId("save-comment").disabled = !draft.trim();
+    byId("comment-error").hidden = true;
+  }
+
+  function commentPrefix() {
+    return COMMENT_PREFIX + selected + "/";
+  }
+
+  function renderComments() {
+    const records = [];
+    const markedDates = new Set();
+    const empty = byId("comment-empty");
+    empty.textContent = "这一天还没有评论。";
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key?.startsWith(COMMENT_PREFIX)) continue;
+        const [day, stamp] = key.slice(COMMENT_PREFIX.length).split("/");
+        if (day !== selected && markedDates.has(day)) continue;
+        const savedAt = new Date(stamp);
+        const text = localStorage.getItem(key);
+        if (!text || !Number.isFinite(savedAt.getTime())) continue;
+        markedDates.add(day);
+        if (day === selected) records.push({ savedAt, text });
+      }
+    } catch {
+      empty.textContent = "无法读取评论，请检查浏览器的存储权限。";
+    }
+    records.sort((a, b) => b.savedAt - a.savedAt);
+    const rows = records.map(({ savedAt, text }) => {
+      const row = element("li");
+      const time = element("time", "", commentTime.format(savedAt));
+      time.dateTime = savedAt.toISOString();
+      row.append(time, element("p", "", text));
+      return row;
+    });
+    byId("comment-list").replaceChildren(...rows);
+    byId("comment-count").textContent = rows.length ? "（" + rows.length + " 条）" : "";
+    empty.hidden = rows.length > 0;
+    calendar.update(selected, markedDates);
+  }
+
+  function updateCurrent(row, slot, now) {
+    if (slot.end === null) {
+      const due = slot.date === dateKey(now) && minuteOfDay(slot.start) === now.getHours() * 60 + now.getMinutes();
+      row.classList.toggle("is-current", due && !slot.done);
+      return;
+    }
+    const endDate = slot.end <= slot.start ? addDays(slot.date, 1) : slot.date;
+    const isCurrent = !slot.done && now >= new Date(slot.date + "T" + slot.start) && now < new Date(endDate + "T" + slot.end);
+    row.classList.toggle("is-current", isCurrent);
+  }
+
+  function rowId(slot) {
+    return "row-" + slot.date + "-" + slot.id;
+  }
+
+  function focusSlot(slot) {
+    const row = byId(rowId(slot));
+    if (row) timeline.reveal(row);
+    (row?.querySelector(".slot-edit") || dateTab).focus({ preventScroll: true });
+  }
+
+  function buildRow(slot, range, now) {
+    const row = element("li", "slot-row");
+    row.id = rowId(slot);
+    row.dataset.key = keyFor(slot);
+    row.classList.toggle("is-done", slot.done);
+    const isPoint = slot.end === null;
+    row.classList.toggle("slot-point", isPoint);
+
+    const edit = element("button", "slot-edit");
+    edit.type = "button";
+    edit.title = range + "　" + slot.title + (slot.note ? "\n" + slot.note : "");
+    edit.setAttribute("aria-label", (isPoint ? "编辑时间点 " : "编辑时段 ") + range + " " + slot.title);
+    const heading = element("span", "slot-heading");
+    const title = element("span", "slot-title", slot.title);
+    const time = element("span", "slot-range", range);
+    if (isPoint) heading.append(time, title);
+    else heading.append(title, time);
+    if (slot.note && !isPoint) heading.append(element("span", "slot-note", slot.note));
+    edit.append(heading);
+
+    const label = element("label", "slot-check");
+    label.title = slot.done ? "标为未完成" : "标为完成";
+    const check = element("input");
+    check.type = "checkbox";
+    check.checked = slot.done;
+    check.setAttribute("aria-label", slot.title + " 已完成");
+    label.append(check);
+    const add = element("button", "slot-add");
+    add.type = "button";
+    const addText = isPoint ? "同刻添加" : "同段添加";
+    add.title = addText + "事件（" + range + "，" + slot.title + "）";
+    add.setAttribute("aria-label", add.title);
+    const plus = element("i", "icon icon-plus");
+    plus.setAttribute("aria-hidden", "true");
+    add.append(plus, element("span", "slot-add-text", addText));
+    const tools = element("div", "slot-tools");
+    tools.append(label, add);
+    row.append(edit, tools);
+    updateCurrent(row, slot, now);
+    return row;
+  }
+
+  function render() {
+    const segments = segmentsFor(selected);
+    const now = new Date();
+    const focused = document.activeElement;
+    const focusedRow = focused.closest(".slot-row");
+    let jumpMinute;
+    if (displayedDate !== selected) {
+      const date = byId("selected-date");
+      date.dateTime = selected;
+      date.textContent = fullDate(selected);
+      byId("previous-day").disabled = selected === "0001-01-01";
+      byId("next-day").disabled = selected === "9999-12-31";
+      const tabDate = byId("tab-date");
+      tabDate.dateTime = selected;
+      const day = localDate(selected);
+      tabDate.textContent = (day.getMonth() + 1) + "月" + day.getDate() + "日";
+      commentInput.value = commentDrafts.get(selected) || "";
+      updateCommentDraft();
+      renderComments();
+      byId("comment-list").scrollTop = 0;
+      const clockMinute = now.getHours() * 60 + now.getMinutes();
+      const next = selected === dateKey(now) && segments.find((segment) => segment.end > clockMinute || segment.start === clockMinute);
+      jumpMinute = next ? Math.max(clockMinute, next.start) : (segments[0]?.start ?? 0);
+      displayedDate = selected;
+    }
+    timeline.render(segments, (slot, range) => buildRow(slot, range, now), jumpMinute);
+    if (focusedRow) {
+      const control = ["input", ".slot-edit", ".slot-add"].find((selector) => focused.matches(selector));
+      const replacement = byId(focusedRow.id)?.querySelector(control) || dateTab;
+      replacement.focus({ preventScroll: true });
+    }
+  }
+
+  function setTimeHint() {
+    endInput.setCustomValidity("");
+    let hint = "";
+    if (periodChoice.checked && startInput.value && endInput.value) {
+      if (startInput.value === "00:00" && endInput.value === "00:00") hint = "从 00:00 至次日 00:00，共 24 小时。";
+      else if (endInput.value < startInput.value) hint = "此时段结束于次日 " + endInput.value + "。";
+    }
+    const hintText = byId("time-hint");
+    if (hint && hintText.textContent !== hint) hintText.textContent = hint;
+    byId("hint-reveal").inert = !hint;
+    if (hint) endInput.setAttribute("aria-describedby", hintText.id);
+    else endInput.removeAttribute("aria-describedby");
+  }
+
+  function updateTimeFields() {
+    const period = periodChoice.checked;
+    byId("event-timing").dataset.kind = period ? "period" : "point";
+    startInput.setAttribute("aria-label", period ? "开始时间" : "发生时间");
+    byId("end-field").inert = !period;
+    endInput.disabled = !period;
+    endInput.required = period;
+    updateSuggestedEnd();
+  }
+
+  function updateSuggestedEnd() {
+    if (periodChoice.checked && editor?.suggestEnd) {
+      endInput.value = startInput.value ? timeFromMinutes(minuteOfDay(startInput.value) + 30) : "";
+    }
+    setTimeHint();
+  }
+
+  function formError(message) {
+    byId("form-error").textContent = message;
+    byId("form-error").hidden = !message;
+  }
+
+  function nonce() {
+    return globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
+  }
+
+  function openEditor(slot = null, range = null) {
+    if (dialog.open) return;
+    if (dayMenu.matches(":popover-open")) {
+      dayMenu.hidePopover();
+      dateTab.focus({ preventScroll: true });
+    }
+    const date = slot?.date || range?.date || selected;
+    const last = segmentsFor(date).at(-1);
+    const suggestedStart = last && last.end < 1440 ? timeFromMinutes(last.end) : "09:00";
+    // Equal time ranges are ordered by ID. Keep new cards in creation order.
+    const timing = slot || range;
+    editor = { date, id: slot?.id || "slot-" + Date.now().toString(36) + "-" + nonce(), original: slot, suggestEnd: !timing?.end };
+    byId("dialog-date").textContent = fullDate(date);
+    byId("dialog-title").textContent = slot ? "编辑事件" : "添加事件";
+    byId("delete-slot").hidden = !slot;
+    titleInput.value = slot?.title || "";
+    startInput.value = timing?.start ?? suggestedStart;
+    endInput.value = timing?.end ?? "";
+    (endInput.value ? periodChoice : pointChoice).checked = true;
+    noteInput.value = slot?.note || "";
+    titleControl.setCustomValidity("");
+    updateTimeFields();
+    formError("");
+    dialog.showModal();
+    titleInput.focus({ preventScroll: true });
+  }
+
+  function editConflict(original, current) {
+    if (!original) return current ? "该事件已存在，请重新打开编辑窗口。" : "";
+    if (!current) return "这个事件已在另一页删除，请重新添加。";
+    const fields = ["start", "end", "title", "note"];
+    return fields.some((field) => original[field] !== current[field]) ? "这个事件已在另一页修改，请重新打开后编辑。" : "";
+  }
+
+  function rescheduleSlot(slot, from, to) {
+    const start = timeFromMinutes(from);
+    const end = slot.end === null ? null : timeFromMinutes(to);
+    const error = changeSlot(slot, (current) => {
+      const conflict = editConflict(slot, current);
+      return conflict || { ...current, start, end };
+    });
+    if (error) showToast(error);
+    else announce(slot.title + "的时间已调整");
+  }
+
+  function showToast(message, undo = null) {
+    clearTimeout(toastTimer);
+    deletedSlot = undo;
+    byId("toast-text").textContent = message;
+    byId("undo-delete").hidden = !undo;
+    byId("toast").hidden = false;
+    toastTimer = setTimeout(() => {
+      if (document.activeElement === byId("undo-delete")) dateTab.focus({ preventScroll: true });
+      byId("toast").hidden = true;
+      deletedSlot = null;
+    }, undo ? 13000 : 5500);
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!dialog.open || !editor || saveButton.disabled) return;
+    const title = titleInput.value.trim();
+    if (!title) {
+      titleControl.setCustomValidity("请写下计划内容。");
+      titleControl.reportValidity();
+      return;
+    }
+    const end = pointChoice.checked ? null : endInput.value;
+    if (startInput.value === end && end !== "00:00") {
+      endInput.setCustomValidity("开始和结束时间需要不同。");
+      endInput.reportValidity();
+      return;
+    }
+    const { date, id, original } = editor;
+    const error = changeSlot(editor, (current) => {
+      const conflict = editConflict(original, current);
+      if (conflict) return conflict;
+      return { id, date, title, start: startInput.value, end, note: noteInput.value.trim(), done: current?.done || false };
+    });
+    if (error) { formError(error); return; }
+    saveButton.done();
+    dialog.close();
+    focusSlot(editor);
+    announce(original ? "事件已更新" : "事件已添加");
+  });
+
+  byId("comment-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = commentInput.value.trim();
+    if (!text) return;
+    try {
+      // Each submission has its own key, even when two tabs save to the same day.
+      localStorage.setItem(commentPrefix() + new Date().toISOString() + "/" + nonce(), text);
+    } catch {
+      byId("comment-error").hidden = false;
+      return;
+    }
+    commentInput.value = "";
+    updateCommentDraft();
+    renderComments();
+    byId("comment-list").scrollTop = 0;
+    commentInput.focus();
+    announce("评论已保存到" + fullDate(selected));
+  });
+
+  byId("delete-slot").addEventListener("click", () => {
+    if (!dialog.open || !editor?.original) return;
+    let removed;
+    const error = changeSlot(editor, (current) => {
+      const conflict = editConflict(editor.original, current);
+      if (conflict) return conflict;
+      removed = current;
+      return null;
+    });
+    if (error) { formError(error); return; }
+    dialog.close();
+    dateTab.focus({ preventScroll: true });
+    showToast("已删除事件", removed);
+  });
+
+  byId("undo-delete").addEventListener("click", () => {
+    if (!deletedSlot) return;
+    const restore = deletedSlot;
+    const error = changeSlot(restore, (current) => current || restore);
+    if (error) { showToast(error, restore); return; }
+    showToast("事件已恢复");
+    focusSlot(restore);
+  });
+
+  list.addEventListener("click", (event) => {
+    const row = event.target.closest(".slot-row");
+    const slot = row && slots.get(row.dataset.key);
+    if (!slot || event.target.closest(".slot-check")) return;
+    if (event.target.closest(".slot-add")) openEditor(null, slot);
+    else openEditor(slot);
+  });
+
+  list.addEventListener("change", (event) => {
+    const check = event.target;
+    const slot = slots.get(check.closest(".slot-row")?.dataset.key);
+    if (!slot || check.type !== "checkbox") return;
+    const error = changeSlot(slot, (current) => current ? { ...current, done: check.checked } : "这个事件已被删除。");
+    if (error) {
+      check.checked = slot.done;
+      showToast(error);
+    } else {
+      announce(check.checked ? "已标为完成" : "已标为未完成");
+    }
+  });
+
+  byId("add-slot").addEventListener("click", () => openEditor());
+  byId("cancel-dialog").addEventListener("click", () => dialog.close());
+  byId("close-dialog").addEventListener("click", () => dialog.close());
+
+  // Keep the shared effects canvas in the same browser layer as the active control.
+  function placeEffectsCanvas() {
+    const canvas = document.querySelector("canvas.sakuga-fx");
+    if (!canvas) return;
+    const surface = dialog.open ? dialog : dayMenu.matches(":popover-open") ? dayMenu : document.body;
+    if (canvas.parentElement !== surface) surface.append(canvas);
+  }
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    editor = null;
+    placeEffectsCanvas();
+  });
+  for (const surface of [dialog, dayMenu]) {
+    surface.addEventListener("focusin", placeEffectsCanvas);
+    surface.addEventListener("input", placeEffectsCanvas);
+  }
+  dialog.addEventListener("pointerdown", placeEffectsCanvas);
+  dialog.addEventListener("click", placeEffectsCanvas);
+  dayMenu.addEventListener("toggle", placeEffectsCanvas);
+  titleInput.addEventListener("input", () => titleControl.setCustomValidity(""));
+  commentInput.addEventListener("input", updateCommentDraft);
+  commentInput.addEventListener("change", updateCommentDraft);
+  for (const field of [titleInput, startInput, endInput, commentInput]) {
+    field.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      field.closest("form").requestSubmit();
+    });
+  }
+  startInput.addEventListener("input", updateSuggestedEnd);
+  endInput.addEventListener("input", () => {
+    editor.suggestEnd = false;
+    setTimeHint();
+  });
+  for (const choice of [pointChoice, periodChoice]) choice.addEventListener("change", updateTimeFields);
+
+  byId("previous-day").addEventListener("click", () => selectDate(addDays(selected, -1)));
+  byId("next-day").addEventListener("click", () => selectDate(addDays(selected, 1)));
+  byId("today").addEventListener("click", () => selectDate(dateKey(new Date())));
+
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key.startsWith(COMMENT_PREFIX)) renderComments();
+    if (event.key !== null && !event.key.startsWith(PREFIX)) return;
+    loadStorage();
+    render();
+  });
+
+  function refreshClock() {
+    const now = new Date();
+    const period = clockPeriod(now);
+    if (period !== lastPeriod) {
+      lastPeriod = period;
+      if (followClock && !dialog.open && !dayMenu.matches(":popover-open") && !timeline.selecting && !commentInput.value) {
+        selected = defaultDate(now);
+      }
+      render();
+      return;
+    }
+    for (const row of list.children) {
+      const slot = slots.get(row.dataset.key);
+      if (slot) updateCurrent(row, slot, now);
+    }
+  }
+
+  window.addEventListener("focus", refreshClock);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshClock(); });
+  setInterval(refreshClock, 30000);
+  new ResizeObserver(render).observe(byId("timeline-scroll"), { box: "border-box" });
+  render();
+})();

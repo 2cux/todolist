@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#eee4d4">
+  <title>每日计划本</title>
+  <link rel="icon" href="./assets/planner-mark.ico?v=terracotta" type="image/vnd.microsoft.icon" sizes="16x16 32x32 48x48">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./input.js"></script>
+  <script defer src="./button-locale.js"></script>
+  <script defer src="./button.js"></script>
+  <script defer src="./timeline.js"></script>
+  <script defer src="./calendar.js"></script>
+  <script defer src="./planner.js"></script>
+</head>
+<body>
+  <main class="planner" aria-label="每日时间安排">
+    <h1 class="sr-only">每日时间表</h1>
+    <section class="timeline-scroll" id="timeline-scroll" aria-label="全天时间轴">
+      <div class="time-grid" id="time-grid">
+        <div class="ruler-track" aria-hidden="true">
+          <span class="ruler-readout" id="ruler-readout"><span></span><span></span></span>
+        </div>
+        <div id="time-cells" role="group" aria-label="选择时间点，拖动可选择时段"></div>
+        <ol class="slot-list" id="slot-fades" aria-hidden="true" inert></ol>
+        <ol class="slot-list" id="slot-list" aria-label="已安排的事件"></ol>
+        <div class="range-preview" id="range-preview" aria-hidden="true" hidden><span></span></div>
+        <div class="timeline-end" id="timeline-end" aria-hidden="true"><span class="tick-label"><span class="tick-text">24:00</span></span></div>
+      </div>
+    </section>
+    <button class="date-tab" id="day-menu-toggle" type="button" popovertarget="day-menu" title="选择日期，查看当天评论"><time id="tab-date"></time><span class="sr-only">，选择日期查看评论</span><i class="chevron up" aria-hidden="true"></i></button>
+    <noscript><p>请启用浏览器脚本，以编辑计划和保存评论。</p></noscript>
+  </main>
+
+  <section class="day-menu" id="day-menu" popover="auto" aria-labelledby="selected-date">
+    <div class="calendar-panel">
+      <div class="month-nav">
+        <button class="icon-button" type="button" id="previous-month" aria-label="上个月" title="上个月"><i class="chevron left" aria-hidden="true"></i></button>
+        <input type="month" id="calendar-month" aria-label="选择年月" title="选择年月" placeholder="年-月" min="0001-01" max="9999-12">
+        <button class="icon-button" type="button" id="next-month" aria-label="下个月" title="下个月"><i class="chevron" aria-hidden="true"></i></button>
+      </div>
+      <div class="calendar-weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+      <div class="calendar-days" id="calendar-days" role="group" aria-label="选择日期查看评论"></div>
+      <p class="calendar-legend">有评论</p>
+    </div>
+    <nav class="day-nav" aria-label="切换计划日期">
+      <button class="icon-button" type="button" id="previous-day" aria-label="上一天" title="上一天"><i class="chevron left" aria-hidden="true"></i></button>
+      <h2><time id="selected-date"></time></h2>
+      <button class="icon-button" type="button" id="next-day" aria-label="下一天" title="下一天"><i class="chevron" aria-hidden="true"></i></button>
+    </nav>
+    <div class="day-tools">
+      <button class="button today-button" type="button" id="today">回到今天</button>
+      <button class="button button-primary" type="button" id="add-slot">添加事件</button>
+    </div>
+    <details class="day-comments" open>
+      <summary>当天评论<span id="comment-count"></span></summary>
+      <div class="comment-panel">
+        <p class="comment-empty" id="comment-empty">这一天还没有评论。</p>
+        <ol class="comment-list" id="comment-list" aria-label="当天已保存的评论"></ol>
+        <form class="comment-form" id="comment-form" aria-label="添加当天评论">
+          <sakuga-input id="day-comment" type="text" name="comment" label="当天评论" placeholder="写下这一天想记住的事…"></sakuga-input>
+          <button class="button button-primary" id="save-comment" type="submit" disabled>保存评论</button>
+        </form>
+        <p class="form-error" id="comment-error" role="alert" hidden>评论保存失败，请检查浏览器的存储权限或可用空间后重试。</p>
+      </div>
+    </details>
+  </section>
+
+  <dialog class="slot-dialog" id="slot-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-date">
+    <form id="slot-form">
+      <div class="dialog-heading">
+        <div><p id="dialog-date"></p><h2 id="dialog-title">添加事件</h2></div>
+        <button class="icon-button close-button" type="button" id="close-dialog" aria-label="关闭编辑窗口" title="关闭"><i class="icon icon-close" aria-hidden="true"></i></button>
+      </div>
+      <div class="form-fields">
+        <label class="field" for="slot-title">计划内容<sakuga-input id="slot-title" type="text" name="title" label="计划内容" placeholder="想做什么？" required maxlength="160" autofocus></sakuga-input></label>
+        <div class="event-timing" id="event-timing" data-kind="point">
+          <fieldset class="time-kind">
+            <legend class="sr-only">时间类型</legend>
+            <label><input type="radio" name="timing" id="kind-point" value="point" checked><span>时间点</span></label>
+            <label><input type="radio" name="timing" id="kind-period" value="period"><span>时间段</span></label>
+          </fieldset>
+          <div class="time-fields">
+            <label class="field">
+              <span class="time-captions" aria-hidden="true"><span class="time-verb"><span>发生</span><span>开始</span></span>时间</span>
+              <input type="time" id="slot-start" name="start" aria-label="发生时间" required step="60">
+            </label>
+            <div class="end-reveal" id="end-field" inert>
+              <label class="field">结束时间<input type="time" id="slot-end" name="end" disabled step="60"></label>
+            </div>
+          </div>
+          <div class="hint-reveal" id="hint-reveal" inert>
+            <div><p class="time-hint" id="time-hint" aria-live="polite"></p></div>
+          </div>
+        </div>
+        <label class="field"><span>备注 <small>选填</small></span><textarea id="slot-note" name="note" rows="2" maxlength="1200" placeholder="记下需要留意的事"></textarea></label>
+        <p id="form-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-actions">
+        <button class="delete-button" id="delete-slot" type="button" hidden>删除事件</button>
+        <div class="event-buttons">
+          <sakuga-button id="cancel-dialog" variant="secondary">取消</sakuga-button>
+          <sakuga-button id="save-slot" type="submit">确认</sakuga-button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" hidden><span id="toast-text" role="status"></span><button type="button" id="undo-delete" hidden>撤销</button></div>
+  <p class="sr-only" id="announcer" role="status"></p>
+</body>
+</html>
