@@ -34,8 +34,9 @@
   const pointChoice = byId("kind-point");
   const periodChoice = byId("kind-period");
   const list = byId("slot-list");
-  let slots = new Map();
+  let slotDays = new Map();
   let editedDates = new Set();
+  let storageReady = false;
   const dayMenu = byId("day-menu");
   const dateTab = byId("day-menu-toggle");
   const calendar = createDayCalendar({ dateKey, localDate, addDays, fullDate, onSelect: selectDate });
@@ -101,6 +102,10 @@
     return PREFIX + slot.date + "/" + slot.id;
   }
 
+  function storageDate(key) {
+    return key.startsWith(EDITED_PREFIX) ? key.slice(EDITED_PREFIX.length) : key.slice(PREFIX.length, PREFIX.length + 10);
+  }
+
   function decodeSlot(key, raw) {
     if (!key || !key.startsWith(PREFIX) || !raw) return null;
     const parts = key.slice(PREFIX.length).split("/");
@@ -118,27 +123,96 @@
     }
   }
 
-  function loadStorage() {
+  function ensureDay(days, date) {
+    if (!days.has(date)) days.set(date, { pending: new Map() });
+    return days.get(date);
+  }
+
+  function storageReadFailed() {
+    storageReady = false;
+    showToast("无法读取本机保存的事件，请检查浏览器的存储权限。");
+    return false;
+  }
+
+  function loadStorage(dates) {
     try {
       const loaded = new Map();
       const edited = new Set();
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key?.startsWith(EDITED_PREFIX)) edited.add(key.slice(EDITED_PREFIX.length));
-        if (!key?.startsWith(PREFIX)) continue;
-        const slot = decodeSlot(key, localStorage.getItem(key));
-        if (slot) {
-          loaded.set(key, slot);
-          edited.add(slot.date);
-        }
+      for (const key of Object.keys(localStorage)) {
+        const marker = key.startsWith(EDITED_PREFIX);
+        if (!marker && !key.startsWith(PREFIX)) continue;
+        const date = storageDate(key);
+        if (dates && !dates.has(date)) continue;
+        if (marker) edited.add(date);
+        else ensureDay(loaded, date).pending.set(key, localStorage.getItem(key));
       }
-      slots = loaded;
-      editedDates = edited;
+      if (dates) {
+        for (const date of dates) {
+          if (loaded.has(date)) slotDays.set(date, loaded.get(date));
+          else slotDays.delete(date);
+          if (edited.has(date)) editedDates.add(date);
+          else editedDates.delete(date);
+        }
+      } else {
+        slotDays = loaded;
+        editedDates = edited;
+      }
+      storageReady = true;
       return true;
     } catch {
-      showToast("无法读取本机保存的事件，请检查浏览器的存储权限。");
-      return false;
+      return storageReadFailed();
     }
+  }
+
+  function applyStorageChanges(keys, layoutDates) {
+    if (!storageReady) return loadStorage();
+    const changes = [];
+    try {
+      // Notifications can outlive a later edit or rollback. Read current values,
+      // and finish every read before mutating the last successful snapshot.
+      for (const key of keys) {
+        if (!layoutDates?.has(storageDate(key))) changes.push([key, localStorage.getItem(key)]);
+      }
+    } catch {
+      return storageReadFailed();
+    }
+    if (layoutDates && !loadStorage(layoutDates)) return false;
+    for (const [key, raw] of changes) {
+      const date = storageDate(key);
+      if (key.startsWith(EDITED_PREFIX)) {
+        if (raw === null) editedDates.delete(date);
+        else editedDates.add(date);
+        continue;
+      }
+      const day = ensureDay(slotDays, date);
+      const records = day.pending ?? day.slots;
+      const value = day.pending ? raw : decodeSlot(key, raw);
+      if (value === null) records.delete(key);
+      else records.set(key, value);
+      if (!records.size) slotDays.delete(date);
+    }
+    return true;
+  }
+
+  // Keep a complete storage snapshot, but only decode a day when the planner uses it.
+  function slotsOn(date) {
+    const day = slotDays.get(date);
+    if (!day?.pending) return day?.slots;
+    const slots = new Map();
+    for (const [key, raw] of day.pending) {
+      const slot = decodeSlot(key, raw);
+      if (slot) slots.set(key, slot);
+    }
+    slotDays.set(date, { slots });
+    return slots;
+  }
+
+  function storedSlot(key) {
+    return slotsOn(storageDate(key))?.get(key);
+  }
+
+  function wasEdited(date) {
+    return editedDates.has(date) || Boolean(slotsOn(date)?.size);
   }
 
   function encodeSlot({ title, start, end, note, done }) {
@@ -148,8 +222,9 @@
   function writeSlot(slot) {
     const key = keyFor(slot);
     localStorage.setItem(key, encodeSlot(slot));
-    slots.set(key, slot);
-    editedDates.add(slot.date);
+    const day = slotsOn(slot.date);
+    if (day) day.set(key, slot);
+    else slotDays.set(slot.date, { slots: new Map([[key, slot]]) });
   }
 
   // Records have separate keys so edits to different time slots can coexist across tabs.
@@ -176,7 +251,7 @@
           throw error;
         }
         editedDates.add(reference.date);
-        slots.delete(key);
+        slotsOn(reference.date)?.delete(key);
       }
     } catch {
       loadStorage();
@@ -188,10 +263,9 @@
   }
 
   function segmentsFor(date) {
-    const previous = addDays(date, -1);
     const segments = [];
     // The card colour follows the event's identity, including on the second day of an overnight event.
-    const relevant = [...slots.values()].filter((slot) => slot.date === date || slot.date === previous);
+    const relevant = [...yesterdaySlots(date), ...(slotsOn(date)?.values() || [])];
     relevant.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     let sourceDate;
     let order = 0;
@@ -267,9 +341,8 @@
     const empty = byId("comment-empty");
     empty.textContent = "这一天还没有评论。";
     try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (!key?.startsWith(COMMENT_PREFIX)) continue;
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(COMMENT_PREFIX)) continue;
         const [day, stamp] = key.slice(COMMENT_PREFIX.length).split("/");
         if (day !== selected && markedDates.has(day)) continue;
         const savedAt = new Date(stamp);
@@ -350,14 +423,14 @@
 
   function yesterdaySlots(date) {
     const yesterday = addDays(date, -1);
-    return [...slots.values()].filter(slot => slot.date === yesterday);
+    return Array.from(slotsOn(yesterday)?.values() || []);
   }
 
   function updateCopyButton() {
     const copied = copyButton.dataset.copied === selected;
     if (!copied) delete copyButton.dataset.copied;
-    const edited = editedDates.has(selected);
-    const emptyYesterday = !edited && !yesterdaySlots(selected).length;
+    const edited = wasEdited(selected);
+    const emptyYesterday = !edited && !slotsOn(addDays(selected, -1))?.size;
     copyButton.hidden = edited && !copied;
     copyButton.disabled = edited || emptyYesterday;
     copyButton.title = emptyYesterday ? "昨天没有可复制的事件" : "";
@@ -437,6 +510,11 @@
     return globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
   }
 
+  function suggestedStart(date) {
+    const last = segmentsFor(date).at(-1);
+    return last && last.end < 1440 ? timeFromMinutes(last.end) : "09:00";
+  }
+
   function openEditor(slot = null, range = null) {
     if (dialog.open) return;
     if (dayMenu.matches(":popover-open")) {
@@ -444,8 +522,6 @@
       dateTab.focus({ preventScroll: true });
     }
     const date = slot?.date || range?.date || selected;
-    const last = segmentsFor(date).at(-1);
-    const suggestedStart = last && last.end < 1440 ? timeFromMinutes(last.end) : "09:00";
     // Equal time ranges are ordered by ID. Keep new cards in creation order.
     const timing = slot || range;
     editor = { date, id: slot?.id || "slot-" + Date.now().toString(36) + "-" + nonce(), original: slot, suggestEnd: !timing?.end };
@@ -453,7 +529,7 @@
     byId("dialog-title").textContent = slot ? "编辑事件" : "添加事件";
     byId("delete-slot").hidden = !slot;
     titleInput.value = slot?.title || "";
-    startInput.value = timing?.start ?? suggestedStart;
+    startInput.value = timing?.start ?? suggestedStart(date);
     endInput.value = timing?.end ?? "";
     (endInput.value ? periodChoice : pointChoice).checked = true;
     titleControl.setCustomValidity("");
@@ -497,7 +573,7 @@
   function copyYesterday(date) {
     if (date !== selected || !loadStorage()) return;
     const sources = yesterdaySlots(date);
-    if (editedDates.has(date) || !sources.length) {
+    if (wasEdited(date) || !sources.length) {
       render();
       return;
     }
@@ -617,7 +693,7 @@
 
   list.addEventListener("click", (event) => {
     const row = event.target.closest(".slot-row");
-    const slot = row && slots.get(row.dataset.key);
+    const slot = row && storedSlot(row.dataset.key);
     if (!slot) return;
     if (event.target.closest(".slot-add")) openEditor(null, slot);
     else openEditor(slot);
@@ -667,14 +743,56 @@
   byId("next-day").addEventListener("click", () => selectDate(addDays(selected, 1)));
   byId("today").addEventListener("click", () => selectDate(dateKey(new Date())));
 
-  window.addEventListener("storage", (event) => {
-    if (event.key === null || event.key.startsWith(COMMENT_PREFIX)) renderComments();
-    if (event.key !== null && !event.key.startsWith(PREFIX) && !event.key.startsWith(EDITED_PREFIX)) return;
-    loadStorage();
+  // Give consecutive storage notifications a short window to share one render.
+  // Start the timer at the first key so continuous writes cannot postpone the update.
+  let pendingStorageKeys = new Set();
+  let storageTimer;
+  function flushStorageChanges(layoutDates) {
+    if (!pendingStorageKeys.size) return;
+    clearTimeout(storageTimer);
+    const keys = pendingStorageKeys;
+    pendingStorageKeys = new Set();
+    applyStorageChanges(keys, layoutDates);
     render();
+  }
+
+  function visibleLayoutDates(key, oldValue, newValue) {
+    const marker = key.startsWith(EDITED_PREFIX);
+    const date = storageDate(key);
+    const previous = addDays(selected, -1);
+    if (date !== selected && date !== previous) return;
+    if (marker) {
+      if (date !== selected || (oldValue === null) === (newValue === null)) return;
+    } else {
+      const before = decodeSlot(key, oldValue);
+      const after = decodeSlot(key, newValue);
+      if (before?.start === after?.start && before?.end === after?.end) return;
+    }
+    // The ruler keeps positions from the preceding layout. Take the two visible
+    // days as storage exposes them at this notification, including overnight cards.
+    return new Set([previous, selected]);
+  }
+
+  window.addEventListener("storage", ({ key, oldValue, newValue }) => {
+    if (key === null) {
+      clearTimeout(storageTimer);
+      pendingStorageKeys.clear();
+      renderComments();
+      loadStorage();
+      render();
+    } else if (key.startsWith(COMMENT_PREFIX)) {
+      renderComments();
+    } else if (key.startsWith(PREFIX) || key.startsWith(EDITED_PREFIX)) {
+      const schedule = !pendingStorageKeys.size;
+      pendingStorageKeys.add(key);
+      const dates = visibleLayoutDates(key, oldValue, newValue);
+      if (dates) flushStorageChanges(dates);
+      else if (schedule) storageTimer = setTimeout(flushStorageChanges, 1);
+    }
   });
 
   function refreshClock() {
+    flushStorageChanges();
     const now = new Date();
     const period = clockPeriod(now);
     if (period !== lastPeriod) {
@@ -686,7 +804,7 @@
       return;
     }
     for (const row of list.children) {
-      const slot = slots.get(row.dataset.key);
+      const slot = storedSlot(row.dataset.key);
       if (slot) updateCurrent(row, slot, now);
     }
   }

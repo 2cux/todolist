@@ -130,3 +130,31 @@ class CopyYesterdayTest(unittest.TestCase):
         copy.click()
         expect(copy).to_be_hidden()
         self.assertEqual([slot["title"] for slot in self.records(page, "2024-03-01")], ["当天已有安排"])
+
+    def test_unopened_day_keeps_its_snapshot_until_conflict_refresh(self):
+        page = self.planner()
+        key = "rixu.slot.v1/2024-03-03/archive"
+        page.evaluate("""key => {
+            localStorage.setItem(key, JSON.stringify({title:'原记录', start:'08:00', end:null, note:'旧备注'}));
+            localStorage.setItem('rixu.slot.v1/2024-03-02/broken', '{');
+        }""", key)
+        page.reload()
+        # Simulate a missed notification before either archived day has been opened.
+        page.evaluate("""key => {
+            const slot = JSON.parse(localStorage.getItem(key));
+            localStorage.setItem(key, JSON.stringify({...slot, title:'已更新'}));
+        }""", key)
+        page.locator("#day-menu-toggle").click()
+        page.locator("#next-day").click()
+        expect(page.locator("#slot-list .slot-row")).to_have_count(0)
+        expect(page.locator("#copy-yesterday")).to_be_visible()
+        expect(page.get_by_role("button", name="和昨天的作息一样")).to_be_disabled()
+        page.locator("#next-day").click()
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="编辑时间点 08:00 原记录").click()
+        page.get_by_role("textbox", name="计划内容").fill("我的编辑")
+        page.locator("#save-slot").click()
+        expect(page.locator("#form-error")).to_have_text("这个事件已在另一页修改，请重新打开后编辑。")
+        page.keyboard.press("Escape")
+        expect(page.locator("#slot-list .slot-title")).to_have_text("已更新")
+        self.assertEqual(self.records(page, "2024-03-03")[0]["note"], "旧备注")
