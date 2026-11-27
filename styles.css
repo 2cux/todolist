@@ -382,13 +382,9 @@ sakuga-input::part(input):focus-visible { outline: 2px solid var(--focus); outli
 .slot-edge[data-edge="start"] { top: -1px; }
 .slot-edge[data-edge="end"] { bottom: -1px; }
 .slot-heading { position: sticky; top: 5px; display: grid; gap: 2px; min-width: 0; }
-.slot-title, .slot-range, .slot-note { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.slot-title, .slot-range { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .slot-title { font-size: 1rem; font-weight: 650; line-height: 1.25; }
 .slot-range { color: hsl(var(--hue) 25% 32%); font-size: .8125rem; line-height: 1.25; font-variant-numeric: tabular-nums; }
-.slot-note { display: none; margin-top: 4px; color: var(--muted); font-size: .8125rem; line-height: 1.35; }
-@container (min-height: 85px) and (min-width: 180px) {
-  .slot-note { display: block; }
-}
 .slot-row.is-done .slot-title { text-decoration: line-through; }
 .slot-add {
   position: sticky; z-index: 2; top: 5px; align-self: flex-start; margin: 5px 6px 0 0;
@@ -487,11 +483,9 @@ sakuga-input::part(input):focus-visible { outline: 2px solid var(--focus); outli
 .close-button { border: 1px solid var(--line); background: var(--surface); }
 .form-fields { display: grid; min-height: 0; overflow-y: auto; gap: 18px; padding: 22px 25px; scrollbar-width: thin; }
 .field { display: grid; gap: 8px; color: var(--ink); font-size: .9375rem; font-weight: 600; }
-.field small { margin-left: 4px; color: var(--muted); font-size: .8125rem; font-weight: 400; }
-.field input, .field textarea { min-width: 0; width: 100%; min-height: 42px; padding: 8px 13px; border: 1px solid var(--line-strong); border-radius: var(--sk-r); background: var(--surface); color: var(--ink); font-size: 1rem; font-weight: 400; line-height: 1.45; box-shadow: var(--sk-sh); }
-.field input:focus, .field textarea:focus { border-color: var(--focus); }
-.field input::placeholder, .field textarea::placeholder { color: var(--muted); font-size: .9375rem; }
-.field textarea { resize: vertical; }
+.field input { min-width: 0; width: 100%; min-height: 42px; padding: 8px 13px; border: 1px solid var(--line-strong); border-radius: var(--sk-r); background: var(--surface); color: var(--ink); font-size: 1rem; font-weight: 400; line-height: 1.45; box-shadow: var(--sk-sh); }
+.field input:focus { border-color: var(--focus); }
+.field input::placeholder { color: var(--muted); font-size: .9375rem; }
 .event-timing {
   --timing-duration: 280ms;
   --timing-motion: var(--timing-duration) cubic-bezier(.32, 0, .2, 1);

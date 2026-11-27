@@ -44,8 +44,8 @@ class TimePointTest(unittest.TestCase):
         self.page.evaluate("""events => {
             const date = "2026-11-27";
             history.replaceState({plannerDate: date}, "");
-            events.forEach(([title, start, end], index) => {
-                localStorage.setItem("rixu.slot.v1/" + date + "/" + index, JSON.stringify({title, start, end}));
+            events.forEach(([title, start, end, note], index) => {
+                localStorage.setItem("rixu.slot.v1/" + date + "/" + index, JSON.stringify({title, start, end, note}));
             });
         }""", events)
         self.page.reload()
@@ -56,7 +56,7 @@ class TimePointTest(unittest.TestCase):
         self.assertEqual(self.page.get_by_label("发生时间").input_value(), "06:30")
         self.assertTrue(self.page.locator("#slot-end").is_hidden())
         self.assertTrue(self.page.locator("#slot-end").is_disabled())
-        self.page.locator("#slot-note").fill("拉开窗帘")
+        self.assertEqual(self.page.get_by_role("textbox", name="备注").count(), 0)
         self.save("起床")
         self.page.reload()
         point = self.row("起床")
@@ -67,8 +67,20 @@ class TimePointTest(unittest.TestCase):
 
         self.drag_point_to("起床", 480)
         saved = self.saved("起床")
-        self.assertEqual((saved["start"], saved["end"], saved["note"]), ("08:00", None, "拉开窗帘"))
+        self.assertEqual((saved["start"], saved["end"]), ("08:00", None))
+        self.assertNotIn("note", saved)
         self.assertEqual(point.get_by_role("checkbox", include_hidden=True).count(), 0)
+
+    def test_edit_event_with_legacy_note(self):
+        self.seed_day([("晨读", "07:00", "08:00", "带上书")])
+        row = self.row("晨读")
+        edit = row.locator(".slot-edit")
+        self.assertNotIn("带上书", row.text_content())
+        self.assertNotIn("带上书", edit.get_attribute("title"))
+        edit.click()
+        self.assertEqual(self.page.get_by_role("textbox", name="备注").count(), 0)
+        self.save("读书")
+        self.assertEqual(self.saved("读书")["note"], "带上书")
 
     def test_confirm_keeps_rescheduled_event_in_view(self):
         self.page.set_viewport_size({"width": 960, "height": 390})

@@ -32,7 +32,6 @@
   const endInput = byId("slot-end");
   const pointChoice = byId("kind-point");
   const periodChoice = byId("kind-period");
-  const noteInput = byId("slot-note");
   const list = byId("slot-list");
   const slots = new Map();
   const dayMenu = byId("day-menu");
@@ -109,7 +108,7 @@
       if (data.end !== null && (!TIME_FORMAT.test(data.end) || (data.start === data.end && data.start !== "00:00"))) return null;
       return {
         date: parts[0], id: parts[1], title: data.title, start: data.start, end: data.end,
-        note: typeof data.note === "string" ? data.note : "", done: data.done === true
+        note: typeof data.note === "string" ? data.note : undefined, done: data.done === true
       };
     } catch {
       return null;
@@ -299,14 +298,13 @@
 
     const edit = element("button", "slot-edit");
     edit.type = "button";
-    edit.title = range + "　" + slot.title + (slot.note ? "\n" + slot.note : "");
+    edit.title = range + "　" + slot.title;
     edit.setAttribute("aria-label", (isPoint ? "编辑时间点 " : "编辑时段 ") + range + " " + slot.title);
     const heading = element("span", "slot-heading");
     const title = element("span", "slot-title", slot.title);
     const time = element("span", "slot-range", range);
     if (isPoint) heading.append(time, title);
     else heading.append(title, time);
-    if (slot.note && !isPoint) heading.append(element("span", "slot-note", slot.note));
     edit.append(heading);
 
     const add = element("button", "slot-add");
@@ -414,7 +412,6 @@
     startInput.value = timing?.start ?? suggestedStart;
     endInput.value = timing?.end ?? "";
     (endInput.value ? periodChoice : pointChoice).checked = true;
-    noteInput.value = slot?.note || "";
     titleControl.setCustomValidity("");
     updateTimeFields();
     formError("");
@@ -425,7 +422,7 @@
   function editConflict(original, current) {
     if (!original) return current ? "该事件已存在，请重新打开编辑窗口。" : "";
     if (!current) return "这个事件已在另一页删除，请重新添加。";
-    const fields = ["start", "end", "title", "note"];
+    const fields = ["start", "end", "title"];
     return fields.some((field) => original[field] !== current[field]) ? "这个事件已在另一页修改，请重新打开后编辑。" : "";
   }
 
@@ -472,7 +469,7 @@
     const error = changeSlot(editor, (current) => {
       const conflict = editConflict(original, current);
       if (conflict) return conflict;
-      return { id, date, title, start: startInput.value, end, note: noteInput.value.trim(), done: current?.done || false };
+      return { ...current, id, date, title, start: startInput.value, end, done: current?.done || false };
     });
     if (error) { formError(error); return; }
     saveButton.done();
